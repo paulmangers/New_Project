@@ -1,0 +1,145 @@
+"""
+CRSP Daily Data — Step 3: Build Fundamental Dataset
+=====================================================
+Combines all cleaned chunks from Step 2 into a single parquet file
+with a (permno, dlycaldt) MultiIndex.
+
+This is the "fundamental" dataset from which all downstream datasets
+(top-D by price/cap/vol, random samples, etc.) are built.
+
+Memory note: loads all chunks at once (~54M rows). If this crashes,
+set SAVE_AS_CHUNKS = True to keep the chunk structure instead.
+
+Reads from:  step2_final/ (parquet chunks from Step 2)
+Writes to:   fundamental_dataset.parquet
+"""
+
+import pandas as pd
+import numpy as np
+import os
+import gc
+import time
+
+# ──────────────────────────────────────────────────────────────────────
+# Config
+# ──────────────────────────────────────────────────────────────────────
+INPUT_DIR = "step2_final"
+OUTPUT_FILE = "fundamental_dataset.parquet"
+
+# If True, skip combining and just validate the chunks as-is
+SAVE_AS_CHUNKS = False
+
+# ──────────────────────────────────────────────────────────────────────
+# 1. Load and combine all chunks
+# ──────────────────────────────────────────────────────────────────────
+print("Loading cleaned chunks...")
+t0 = time.time()
+
+input_files = sorted(os.listdir(INPUT_DIR))
+chunks = []
+total_rows = 0
+
+for fname in input_files:
+    chunk = pd.read_parquet(os.path.join(INPUT_DIR, fname))
+    total_rows += len(chunk)
+    chunks.append(chunk)
+    print(f"  {fname}: {len(chunk):,} rows (cumulative: {total_rows:,})")
+
+print(f"\nConcatenating {len(chunks)} chunks...", end=" ", flush=True)
+df = pd.concat(chunks, ignore_index=True)
+del chunks
+gc.collect()
+print(f"done in {time.time()-t0:.1f}s")
+
+# ──────────────────────────────────────────────────────────────────────
+# 2. Sort and set MultiIndex
+# ──────────────────────────────────────────────────────────────────────
+print("Sorting and setting index...", end=" ", flush=True)
+t0 = time.time()
+
+df['dlycaldt'] = pd.to_datetime(df['dlycaldt'])
+df['permno'] = df['permno'].astype(int)
+df = df.sort_values(['permno', 'dlycaldt'])
+df = df.set_index(['permno', 'dlycaldt'])
+
+print(f"done in {time.time()-t0:.1f}s")
+
+# ──────────────────────────────────────────────────────────────────────
+# 3. Final sanity checks
+# ──────────────────────────────────────────────────────────────────────
+print("\n" + "=" * 60)
+print("SANITY CHECKS")
+print("=" * 60)
+
+n_permnos = df.index.get_level_values('permno').nunique()
+date_min = df.index.get_level_values('dlycaldt').min()
+date_max = df.index.get_level_values('dlycaldt').max()
+mem_gb = df.memory_usage(deep=True).sum() / 1e9
+
+print(f"Rows:          {len(df):,}")
+print(f"Unique PERMNOs: {n_permnos:,}")
+print(f"Date range:    {date_min.date()} to {date_max.date()}")
+print(f"Memory:        {mem_gb:.2f} GB")
+print(f"Columns:       {list(df.columns)}")
+
+# Check for duplicate index entries
+n_dup = df.index.duplicated().sum()
+print(f"\nDuplicate (permno, date) entries: {n_dup}")
+if n_dup > 0:
+    print("  WARNING: dropping duplicates (keeping first)")
+    df = df[~df.index.duplicated(keep='first')]
+
+# Missing values
+print(f"\nMissing values:\n{df.isnull().sum()}")
+
+# Flag distribution
+print(f"\nBacktest flag distribution:")
+flag_labels = {
+    0: "Clean",
+    1: "Bid-ask average price",
+    2: "Missing delisting return (penalized)",
+    3: "Missing intermediate return",
+    4: "Prev price was bid-ask average",
+    10: "Clean + extreme return",
+    11: "Bid-ask avg + extreme return",
+    12: "Missing delist + extreme return",
+    13: "Missing intermediate + extreme return",
+    14: "BA prev price + extreme return",
+}
+flag_dist = df['bcktstflg'].value_counts().sort_index()
+for flag_val, count in flag_dist.items():
+    pct = 100 * count / len(df)
+    label = flag_labels.get(flag_val, f"Flag {flag_val}")
+    print(f"  {flag_val:>3d}: {count:>12,} ({pct:5.2f}%) — {label}")
+
+# Stocks per year (spot check)
+print(f"\nStocks per year (sample):")
+years = df.index.get_level_values('dlycaldt').year
+for y in [1972, 1980, 1990, 2000, 2010, 2020, 2025]:
+    year_data = df[years == y]
+    if len(year_data) > 0:
+        n_stocks = year_data.index.get_level_values('permno').nunique()
+        print(f"  {y}: {n_stocks:,} stocks")
+
+# ──────────────────────────────────────────────────────────────────────
+# 4. Save
+# ──────────────────────────────────────────────────────────────────────
+print(f"\nSaving to {OUTPUT_FILE}...", end=" ", flush=True)
+t0 = time.time()
+df.to_parquet(OUTPUT_FILE)
+file_size_gb = os.path.getsize(OUTPUT_FILE) / 1e9
+print(f"done in {time.time()-t0:.1f}s ({file_size_gb:.2f} GB on disk)")
+
+print(f"\n{'=' * 60}")
+print("STEP 3 COMPLETE")
+print(f"{'=' * 60}")
+print(f"Fundamental dataset: {OUTPUT_FILE}")
+print(f"  {len(df):,} rows, {n_permnos:,} permnos")
+print(f"  {date_min.date()} to {date_max.date()}")
+print(f"\nUsage examples:")
+print(f"  df = pd.read_parquet('{OUTPUT_FILE}')")
+print(f"  df.loc[14593]                         # One stock (e.g. Apple)")
+print(f"  df.loc[(slice(None), '2020-01-02'), :] # All stocks on one date")
+
+del df
+gc.collect()

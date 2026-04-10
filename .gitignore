@@ -205,3 +205,25 @@ cython_debug/
 marimo/_static/
 marimo/_lsp/
 __marimo__/
+
+# --- macOS ---
+.DS_Store
+
+# --- VS Code ---
+.vscode/
+
+# --- Virtual environments ---
+.venv*/
+venv/
+
+# --- Python cache ---
+__pycache__/
+*.pyc
+
+# --- Large data / outputs (do NOT version) ---
+*.parquet
+figures/
+cleaned_chunks/
+replaced_stuff/
+top500_*.parquet
+
