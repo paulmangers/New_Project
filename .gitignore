@@ -228,3 +228,16 @@ replaced_stuff/
 top500_*.parquet
 
 NEW_PROJECT/
+
+# environments
+.venv-1/
+venv/
+.env/
+
+# macOS
+.DS_Store
+
+# compiled python / binaries
+*.pyc
+__pycache__/
+
